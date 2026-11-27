@@ -7,23 +7,42 @@ import {
   Pressable,
   TextInput,
   Image,
+  Alert,
 } from "react-native";
 
 import { Ionicons } from "@expo/vector-icons";
-import { Link } from "expo-router";
+import { Link, router } from "expo-router";
+import * as Haptics from "../../services/haptics";
+import useAuth from "../../hooks/useAuth";
 
 export default function Register() {
+  const { register } = useAuth();
   const [fname, setFName] = useState("");
   const [sname, setSname] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  function handleRegister() {
-    console.log(fname);
-    console.log(sname);
-    console.log(email);
-    console.log(password);
-  }
+  const [loading, setLoading] = useState(false);
+
+  const handleRegister = async () => {
+    if (!fname.trim() || !sname.trim() || !email.trim() || !password) {
+      Alert.alert("Error", "All fields are required");
+      return;
+    }
+
+    try {
+      setLoading(true);
+      await register(fname.trim(), sname.trim(), email.trim().toLowerCase(), password);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert("Success", "Account created successfully! You can now log in.");
+      router.replace("/(auth)/login");
+    } catch (error) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert("Failed", error.response?.data?.message || "Registration failed. Check network.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <View style={styles.container}>
@@ -129,16 +148,19 @@ export default function Register() {
           <Pressable
             style={styles.button}
             onPress={handleRegister}
+            disabled={loading}
           >
             <Text style={styles.buttonText}>
-              Create Account
+              {loading ? "Creating..." : "Create Account"}
             </Text>
 
-            <Ionicons
-              name="arrow-forward"
-              size={18}
-              color="#FFFFFF"
-            />
+            {!loading && (
+              <Ionicons
+                name="arrow-forward"
+                size={18}
+                color="#FFFFFF"
+              />
+            )}
           </Pressable>
 
           {/* Divider */}
