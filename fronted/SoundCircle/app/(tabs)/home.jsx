@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
-import { View, Text, StyleSheet, Pressable, FlatList, TextInput, ScrollView, Alert, Share } from "react-native";
+import { View, Text, StyleSheet, Pressable, FlatList, TextInput, ScrollView, Alert, Share, Modal } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Link, useFocusEffect } from "expo-router";
 import * as Haptics from '../../services/haptics';
@@ -8,10 +7,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import MusicLoader from "../../components/MusicLoader";
 import MusicCard from "../../components/MusicCard";
 import Player from "../../components/Player";
+import FullPlayerModal from "../../components/FullPlayerModal";
 import RoomCard from "../../components/RoomCard";
 import useSocket from "../../hooks/useSocket";
+import audioManager from "../../services/audioManager";
 import { searchIndianSongs } from '../../services/musicApi';
 import { getActiveRoom, clearActiveRoom } from '../../services/room';
+import { getPlaylists, createPlaylist, addSongToPlaylist } from '../../services/playlists';
 import { COLORS, INDIAN_CATEGORIES, DEFAULT_MUSIC_QUERY, STORAGE_KEYS } from '../../constants/config';
 
 function getGreeting() {
@@ -28,30 +30,47 @@ export default function Home() {
 
   const [songs, setSongs] = useState([]);
   const [loadingSongs, setLoadingSongs] = useState(true);
+  const songsRef = useRef([]);
 
-  // Audio Configs
-  const playerRef = useRef(null);
-  const subscriptionRef = useRef(null);
+  const [audioState, setAudioState] = useState({
+    currentSong: null,
+    isPlaying: false,
+    currentTime: 0,
+    duration: 0,
+    playbackSpeed: 1.0,
+    quality: "160kbps",
+    eqPreset: "Normal",
+    crossfade: false,
+    gapless: true,
+    sleepTimerMinutes: 0,
+    sleepRemainingSec: 0,
+  });
   const [currentIndex, setCurrentIndex] = useState(-1);
-  const [currentSong, setCurrentSong] = useState(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [playbackTime, setPlaybackTime] = useState(0);
-  const [playbackDuration, setPlaybackDuration] = useState(0);
+  const currentIndexRef = useRef(-1);
+
   const [isShuffle, setIsShuffle] = useState(false);
   const [isRepeat, setIsRepeat] = useState(false);
+  const shuffleRef = useRef(false);
+  const repeatRef = useRef(false);
+  const loadAndPlayRef = useRef(null);
+
+  useEffect(() => {
+    songsRef.current = songs;
+    currentIndexRef.current = currentIndex;
+    shuffleRef.current = isShuffle;
+    repeatRef.current = isRepeat;
+  }, [songs, currentIndex, isShuffle, isRepeat]);
+
+  const [fullPlayerVisible, setFullPlayerVisible] = useState(false);
+  const [playlistModalSong, setPlaylistModalSong] = useState(null);
+  const [playlists, setPlaylists] = useState([]);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
 
   // Sync Configs
   const [activeRoom, setActiveRoom] = useState(null);
 
-  const cleanupPlayer = useCallback(() => {
-    if (subscriptionRef.current) {
-      subscriptionRef.current.remove();
-      subscriptionRef.current = null;
-    }
-    if (playerRef.current) {
-      playerRef.current.remove();
-      playerRef.current = null;
-    }
+  useEffect(() => {
+    return audioManager.subscribe(setAudioState);
   }, []);
 
   const saveToHistory = useCallback(async (song) => {
@@ -64,35 +83,14 @@ export default function Home() {
     } catch (_e) { }
   }, []);
 
-  const attachStatusListener = useCallback((player, onFinish) => {
-    subscriptionRef.current = player.addListener('playbackStatusUpdate', (status) => {
-      if (typeof status.currentTime === 'number') setPlaybackTime(status.currentTime);
-      if (typeof status.duration === 'number' && status.duration > 0) setPlaybackDuration(status.duration);
-      if (status.didJustFinish && onFinish) onFinish();
-    });
-  }, []);
-
   const remoteLoadAndPlay = useCallback(async (index, remoteSong) => {
-    cleanupPlayer();
-    setPlaybackTime(0);
-    setPlaybackDuration(remoteSong.duration || 0);
-    try {
-      const newPlayer = createAudioPlayer({ uri: remoteSong.previewUrl });
-      playerRef.current = newPlayer;
-      newPlayer.play();
-      setCurrentIndex(index);
-      setCurrentSong(remoteSong);
-      setIsPlaying(true);
-      saveToHistory(remoteSong);
-      attachStatusListener(newPlayer);
-    } catch (_e) { }
-  }, [cleanupPlayer, saveToHistory, attachStatusListener]);
+    setCurrentIndex(index);
+    await audioManager.playSong(remoteSong);
+    saveToHistory(remoteSong);
+  }, [saveToHistory]);
 
-  const remotePause = useCallback(async () => {
-    if (playerRef.current) {
-      playerRef.current.pause();
-      setIsPlaying(false);
-    }
+  const remotePause = useCallback(() => {
+    audioManager.pause();
   }, []);
 
   const { connected, emitPlay, emitPause } = useSocket(activeRoom, {
@@ -123,17 +121,6 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const configureAudio = async () => {
-      try {
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          shouldPlayInBackground: true,
-          interruptionMode: 'doNotMix',
-          shouldRouteThroughEarpiece: false,
-        });
-      } catch (_e) { }
-    };
-    configureAudio();
     let cancelled = false;
     searchIndianSongs(DEFAULT_MUSIC_QUERY, 20)
       .then((results) => {
@@ -149,9 +136,8 @@ export default function Home() {
     return () => {
       cancelled = true;
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-      cleanupPlayer();
     };
-  }, [cleanupPlayer]);
+  }, []);
 
   const handleSearch = (text) => {
     setSearchQuery(text);
@@ -174,7 +160,7 @@ export default function Home() {
     setActiveRoom(null);
   };
 
-  const addToPlaylist = async (song) => {
+  const addToFavorites = async (song) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
       const pJSON = await AsyncStorage.getItem(STORAGE_KEYS.FAVORITES);
@@ -189,6 +175,32 @@ export default function Home() {
     } catch (_e) { }
   };
 
+  const openAddToPlaylist = async (song) => {
+    Haptics.selectionAsync();
+    const list = await getPlaylists();
+    setPlaylists(list);
+    setPlaylistModalSong(song);
+  };
+
+  const handlePickPlaylist = async (playlistId) => {
+    if (!playlistModalSong) return;
+    const { added } = await addSongToPlaylist(playlistId, playlistModalSong);
+    setPlaylistModalSong(null);
+    Alert.alert(
+      added ? "Added" : "Already Added",
+      added ? "Song added to playlist!" : "Song is already in this playlist."
+    );
+  };
+
+  const handleQuickCreatePlaylist = async () => {
+    if (!newPlaylistName.trim() || !playlistModalSong) return;
+    const created = await createPlaylist({ name: newPlaylistName, isPublic: true });
+    await addSongToPlaylist(created.id, playlistModalSong);
+    setNewPlaylistName("");
+    setPlaylistModalSong(null);
+    Alert.alert("Playlist Created", `Added song to "${created.name}".`);
+  };
+
   const shareSong = async (song) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
@@ -199,51 +211,43 @@ export default function Home() {
     } catch (_error) { }
   };
 
-  const loadAndPlay = async (index) => {
-    if (index < 0 || index >= songs.length) return;
+  const loadAndPlay = useCallback(async (index) => {
+    const list = songsRef.current;
+    if (index < 0 || index >= list.length) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const song = songs[index];
-    if (!song.previewUrl) return;
+    const song = list[index];
+    if (!song?.previewUrl) return;
 
+    setCurrentIndex(index);
     emitPlay(index, song);
-    cleanupPlayer();
-    setPlaybackTime(0);
-    setPlaybackDuration(song.duration || 0);
+    saveToHistory(song);
 
-    try {
-      const newPlayer = createAudioPlayer({ uri: song.previewUrl });
-      playerRef.current = newPlayer;
-      newPlayer.play();
-      setCurrentIndex(index);
-      setCurrentSong(song);
-      setIsPlaying(true);
-      saveToHistory(song);
+    await audioManager.playSong(song, () => {
+      const curIdx = currentIndexRef.current;
+      const curList = songsRef.current;
+      if (repeatRef.current) {
+        loadAndPlayRef.current?.(curIdx);
+      } else if (shuffleRef.current && curList.length > 1) {
+        loadAndPlayRef.current?.(Math.floor(Math.random() * curList.length));
+      } else if (curIdx + 1 < curList.length) {
+        loadAndPlayRef.current?.(curIdx + 1);
+      }
+    });
+  }, [emitPlay, saveToHistory]);
 
-      attachStatusListener(newPlayer, () => {
-        if (isRepeat) {
-          loadAndPlay(index);
-        } else if (isShuffle && songs.length > 1) {
-          loadAndPlay(Math.floor(Math.random() * songs.length));
-        } else if (index + 1 < songs.length) {
-          loadAndPlay(index + 1);
-        } else {
-          setIsPlaying(false);
-        }
-      });
-    } catch (_e) { }
-  };
+  useEffect(() => {
+    loadAndPlayRef.current = loadAndPlay;
+  }, [loadAndPlay]);
 
-  const togglePlayPause = async () => {
-    if (!playerRef.current) return;
+  const togglePlayPause = () => {
+    if (!audioState.currentSong) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (isPlaying) {
-      playerRef.current.pause();
-      setIsPlaying(false);
+    if (audioState.isPlaying) {
+      audioManager.pause();
       emitPause();
     } else {
-      playerRef.current.play();
-      setIsPlaying(true);
-      emitPlay(currentIndex, currentSong);
+      audioManager.resume();
+      emitPlay(currentIndex, audioState.currentSong);
     }
   };
 
@@ -340,10 +344,11 @@ export default function Home() {
             renderItem={({ item, index }) => (
               <MusicCard
                 song={item}
-                isActive={currentSong?.trackId === item.trackId}
-                isPlaying={isPlaying}
+                isActive={audioState.currentSong?.trackId === item.trackId}
+                isPlaying={audioState.isPlaying}
                 onPress={() => loadAndPlay(index)}
-                onLike={() => addToPlaylist(item)}
+                onAddToPlaylist={() => openAddToPlaylist(item)}
+                onLike={() => addToFavorites(item)}
                 onShare={() => shareSong(item)}
               />
             )}
@@ -352,10 +357,25 @@ export default function Home() {
       </ScrollView>
 
       <Player
-        song={currentSong}
-        isPlaying={isPlaying}
-        playbackTime={playbackTime}
-        playbackDuration={playbackDuration}
+        song={audioState.currentSong}
+        isPlaying={audioState.isPlaying}
+        playbackTime={audioState.currentTime}
+        playbackDuration={audioState.duration}
+        isShuffle={isShuffle}
+        isRepeat={isRepeat}
+        onTogglePlay={togglePlayPause}
+        onNext={playNext}
+        onPrev={playPrevious}
+        onToggleShuffle={() => setIsShuffle(!isShuffle)}
+        onToggleRepeat={() => setIsRepeat(!isRepeat)}
+        onSeek={(sec) => audioManager.seekTo(sec)}
+        onOpenFull={() => setFullPlayerVisible(true)}
+      />
+
+      <FullPlayerModal
+        visible={fullPlayerVisible}
+        onClose={() => setFullPlayerVisible(false)}
+        audioState={audioState}
         isShuffle={isShuffle}
         isRepeat={isRepeat}
         onTogglePlay={togglePlayPause}
@@ -364,6 +384,45 @@ export default function Home() {
         onToggleShuffle={() => setIsShuffle(!isShuffle)}
         onToggleRepeat={() => setIsRepeat(!isRepeat)}
       />
+
+      {/* ADD TO PLAYLIST MODAL */}
+      <Modal visible={Boolean(playlistModalSong)} transparent animationType="fade" onRequestClose={() => setPlaylistModalSong(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Add to Playlist</Text>
+            <View style={styles.quickRow}>
+              <TextInput
+                value={newPlaylistName}
+                onChangeText={setNewPlaylistName}
+                placeholder="New playlist name..."
+                placeholderTextColor={COLORS.textSecondary}
+                style={styles.modalInput}
+              />
+              <Pressable onPress={handleQuickCreatePlaylist} style={styles.modalAddBtn}>
+                <Text style={styles.modalAddText}>Create</Text>
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 220 }}>
+              {playlists.length === 0 ? (
+                <Text style={{ color: COLORS.textSecondary, textAlign: 'center', paddingVertical: 14 }}>
+                  No playlists yet. Create one above!
+                </Text>
+              ) : (
+                playlists.map((pl) => (
+                  <Pressable key={pl.id} onPress={() => handlePickPlaylist(pl.id)} style={styles.playlistOption}>
+                    <Ionicons name="musical-notes" size={20} color={COLORS.primary} />
+                    <Text style={styles.playlistOptionText}>{pl.name}</Text>
+                    <Text style={styles.playlistCount}>{pl.songs.length} songs</Text>
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+            <Pressable onPress={() => setPlaylistModalSong(null)} style={styles.modalCloseBtn}>
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -386,4 +445,16 @@ const styles = StyleSheet.create({
   gridIcon: { marginHorizontal: 12 },
   gridText: { color: COLORS.textPrimary, fontWeight: "700", fontSize: 13, flex: 1 },
   sectionTitle: { fontSize: 22, fontWeight: "700", color: COLORS.textPrimary, marginBottom: 15 },
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", padding: 20 },
+  modalCard: { backgroundColor: COLORS.surface, borderRadius: 16, padding: 18, borderWidth: 1, borderColor: "#333" },
+  modalTitle: { color: COLORS.textPrimary, fontSize: 18, fontWeight: "800", marginBottom: 14 },
+  quickRow: { flexDirection: "row", alignItems: "center", marginBottom: 14, gap: 8 },
+  modalInput: { flex: 1, backgroundColor: COLORS.surfaceElevated, color: COLORS.textPrimary, borderRadius: 8, paddingHorizontal: 12, height: 42 },
+  modalAddBtn: { backgroundColor: COLORS.primary, paddingHorizontal: 14, height: 42, borderRadius: 8, justifyContent: "center" },
+  modalAddText: { color: COLORS.background, fontWeight: "700" },
+  playlistOption: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderBottomWidth: 0.5, borderColor: "#282828" },
+  playlistOptionText: { flex: 1, color: COLORS.textPrimary, fontSize: 15, fontWeight: "600", marginLeft: 10 },
+  playlistCount: { color: COLORS.textSecondary, fontSize: 12 },
+  modalCloseBtn: { marginTop: 14, alignItems: "center", paddingVertical: 10 },
+  modalCloseText: { color: COLORS.textSecondary, fontWeight: "700" },
 });

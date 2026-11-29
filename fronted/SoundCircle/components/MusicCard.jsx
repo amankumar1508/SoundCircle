@@ -10,6 +10,7 @@ export default function MusicCard({
   isPlaying = false,
   onPress,
   onLike,
+  onAddToPlaylist,
   onShare,
 }) {
   return (
@@ -31,6 +32,11 @@ export default function MusicCard({
         </Text>
       </View>
       <View style={styles.actions}>
+        {onAddToPlaylist && (
+          <Pressable onPress={onAddToPlaylist} style={styles.actionBtn}>
+            <Ionicons name="add-circle-outline" size={22} color={COLORS.textSecondary} />
+          </Pressable>
+        )}
         {onLike && (
           <Pressable onPress={onLike} style={styles.actionBtn}>
             <Ionicons name="heart-outline" size={22} color={COLORS.textSecondary} />
@@ -62,6 +68,5 @@ const styles = StyleSheet.create({
   },
   artistName: { fontSize: 13, color: COLORS.textSecondary },
   actions: { flexDirection: "row", alignItems: "center" },
-  actionBtn: { padding: 6 },
+  actionBtn: { padding: 5 },
 });
-
