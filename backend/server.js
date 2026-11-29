@@ -51,6 +51,7 @@ app.get("/api/music", async (req, res) => {
 app.get("/", (req, res) => {
   res.json({
     message: "SoundCircle Backend is running",
+    db: connectDB.getStatus(),
   });
 });
 
