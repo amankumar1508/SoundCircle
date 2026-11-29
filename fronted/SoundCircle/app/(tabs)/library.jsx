@@ -6,12 +6,13 @@ import * as ImagePicker from "expo-image-picker";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from '../../services/haptics';
 import audioManager from "../../services/audioManager";
-import { formatDuration } from '../../services/musicApi';
+import { formatDuration, searchIndianSongs } from '../../services/musicApi';
 import {
   getPlaylists,
   createPlaylist,
   updatePlaylist,
   deletePlaylist,
+  addSongToPlaylist,
   removeSongFromPlaylist,
   reorderPlaylistSong,
 } from '../../services/playlists';
@@ -30,6 +31,12 @@ export default function Library() {
   const [editingPlaylist, setEditingPlaylist] = useState(null);
   const [plName, setPlName] = useState("");
   const [plPublic, setPlPublic] = useState(true);
+
+  // Add Songs Inside Playlist Modal
+  const [addSongsVisible, setAddSongsVisible] = useState(false);
+  const [songQuery, setSongQuery] = useState("");
+  const [songResults, setSongResults] = useState([]);
+  const [searchingSongs, setSearchingSongs] = useState(false);
 
   useEffect(() => {
     return audioManager.subscribe(setAudioState);
@@ -137,6 +144,45 @@ export default function Library() {
     await loadAll();
   };
 
+  const openAddSongsModal = async () => {
+    setAddSongsVisible(true);
+    setSongQuery("");
+    setSearchingSongs(true);
+    try {
+      const defaults = await searchIndianSongs("trending hindi", 15);
+      setSongResults(defaults);
+    } catch (_e) {
+      setSongResults([]);
+    } finally {
+      setSearchingSongs(false);
+    }
+  };
+
+  const handleSongSearch = async (text) => {
+    setSongQuery(text);
+    setSearchingSongs(true);
+    try {
+      const res = await searchIndianSongs(text.trim() || "trending hindi", 15);
+      setSongResults(res);
+    } catch (_e) {
+      setSongResults([]);
+    } finally {
+      setSearchingSongs(false);
+    }
+  };
+
+  const handleAddSongToCurrent = async (song) => {
+    if (!selectedPlaylist) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const { added, playlists: updatedList } = await addSongToPlaylist(selectedPlaylist.id, song);
+    const refreshed = updatedList.find((p) => p.id === selectedPlaylist.id);
+    if (refreshed) setSelectedPlaylist(refreshed);
+    setPlaylists(updatedList);
+    if (!added) {
+      Alert.alert("Already Added", `${song.trackName} is already in this playlist.`);
+    }
+  };
+
   const removeFavorite = async (trackId) => {
     Haptics.selectionAsync();
     const updated = favorites.filter((s) => s.trackId !== trackId);
@@ -207,6 +253,10 @@ export default function Library() {
               {selectedPlaylist.isPublic ? "🌐 Public Playlist" : "🔒 Private Playlist"}
             </Text>
             <Text style={styles.plSongCount}>{selectedPlaylist.songs.length} songs</Text>
+            <Pressable onPress={openAddSongsModal} style={styles.addSongsBtn}>
+              <Ionicons name="add-circle" size={18} color={COLORS.background} />
+              <Text style={styles.addSongsBtnText}>Add Songs</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -214,7 +264,7 @@ export default function Library() {
           data={selectedPlaylist.songs}
           keyExtractor={(item, idx) => `${item.trackId}-${idx}`}
           ListEmptyComponent={
-            <Text style={styles.emptyText}>No songs yet. Tap + on any song in Home to add!</Text>
+            <Text style={styles.emptyText}>No songs yet. Tap Add Songs above to add any song!</Text>
           }
           renderItem={({ item, index }) => {
             const isPlaying = audioState.currentSong?.trackId === item.trackId && audioState.isPlaying;
@@ -240,6 +290,53 @@ export default function Library() {
             );
           }}
         />
+        {/* ADD SONGS TO PLAYLIST MODAL */}
+        <Modal visible={addSongsVisible} animationType="slide" onRequestClose={() => setAddSongsVisible(false)}>
+          <View style={styles.container}>
+            <View style={styles.plHeaderRow}>
+              <Pressable onPress={() => setAddSongsVisible(false)} style={styles.backBtn}>
+                <Ionicons name="close" size={26} color={COLORS.textPrimary} />
+              </Pressable>
+              <Text style={styles.plHeaderTitle}>Add Songs to {selectedPlaylist.name}</Text>
+            </View>
+            <TextInput
+              value={songQuery}
+              onChangeText={handleSongSearch}
+              placeholder="Search Hindi, Punjabi, Bollywood songs..."
+              placeholderTextColor={COLORS.textSecondary}
+              style={styles.modalInput}
+            />
+            <FlatList
+              data={songResults}
+              keyExtractor={(item, idx) => `${item.trackId}-${idx}`}
+              ListEmptyComponent={
+                <Text style={styles.emptyText}>
+                  {searchingSongs ? "Searching songs..." : "No songs found."}
+                </Text>
+              }
+              renderItem={({ item }) => {
+                const alreadyIn = selectedPlaylist.songs.some((s) => s.trackId === item.trackId);
+                return (
+                  <View style={styles.trackItem}>
+                    <Image source={{ uri: item.artworkUrl100 }} style={styles.albumArt} />
+                    <View style={styles.trackInfo}>
+                      <Text style={styles.trackName} numberOfLines={1}>{item.trackName}</Text>
+                      <Text style={styles.artistName} numberOfLines={1}>{item.artistName}</Text>
+                    </View>
+                    <Pressable
+                      onPress={() => handleAddSongToCurrent(item)}
+                      style={[styles.addChip, alreadyIn && { backgroundColor: "#333" }]}
+                    >
+                      <Text style={[styles.addChipText, alreadyIn && { color: COLORS.textSecondary }]}>
+                        {alreadyIn ? "Added" : "+ Add"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              }}
+            />
+          </View>
+        </Modal>
       </View>
     );
   }
@@ -248,10 +345,6 @@ export default function Library() {
     <View style={styles.container}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>Your Library</Text>
-        <Pressable onPress={openCreateModal} style={styles.newPlBtn}>
-          <Ionicons name="add" size={20} color={COLORS.background} />
-          <Text style={styles.newPlText}>Playlist</Text>
-        </Pressable>
       </View>
 
       <View style={styles.tabs}>
@@ -276,12 +369,13 @@ export default function Library() {
             <View style={styles.emptyCard}>
               <Ionicons name="albums" size={50} color="#3E3E3E" />
               <Text style={styles.emptyTitle}>No Playlists Yet</Text>
-              <Text style={styles.emptyText}>Tap + Playlist above to create your first playlist.</Text>
+              <Text style={styles.emptyText}>Tap Create Playlist below to make your first playlist.</Text>
             </View>
           ) : (
             <FlatList
               data={playlists}
               keyExtractor={(item) => item.id}
+              contentContainerStyle={{ paddingBottom: 80 }}
               renderItem={({ item }) => (
                 <Pressable style={styles.plCard} onPress={() => setSelectedPlaylist(item)}>
                   {item.coverUri ? (
@@ -307,6 +401,10 @@ export default function Library() {
               )}
             />
           )}
+          <Pressable onPress={openCreateModal} style={styles.bottomCreateBtn}>
+            <Ionicons name="add-circle" size={22} color={COLORS.background} />
+            <Text style={styles.bottomCreateText}>Create Playlist</Text>
+          </Pressable>
         </View>
       )}
 
@@ -421,7 +519,16 @@ const styles = StyleSheet.create({
   plBigCover: { width: 80, height: 80, borderRadius: 10 },
   changeCoverText: { color: COLORS.primary, fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 6 },
   plMetaBadge: { color: COLORS.primary, fontSize: 13, fontWeight: '700', marginBottom: 4 },
-  plSongCount: { color: COLORS.textSecondary, fontSize: 13 },
+  plSongCount: { color: COLORS.textSecondary, fontSize: 13, marginBottom: 10 },
+  addSongsBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', backgroundColor: COLORS.primary, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, gap: 6 },
+  addSongsBtnText: { color: COLORS.background, fontWeight: '800', fontSize: 13 },
+  addChip: { backgroundColor: COLORS.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16 },
+  addChipText: { color: COLORS.background, fontWeight: '800', fontSize: 12 },
+  bottomCreateBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    backgroundColor: COLORS.primary, paddingVertical: 14, borderRadius: 28, gap: 8, marginTop: 10,
+  },
+  bottomCreateText: { color: COLORS.background, fontWeight: '800', fontSize: 15 },
   modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", padding: 20 },
   modalCard: { backgroundColor: COLORS.surface, borderRadius: 16, padding: 18, borderWidth: 1, borderColor: "#333" },
   modalTitle: { color: COLORS.textPrimary, fontSize: 18, fontWeight: "800", marginBottom: 14 },
