@@ -144,11 +144,10 @@ export default function AnimatedSplash({ onFinish }) {
 
 const styles = StyleSheet.create({
   container: {
-    ...StyleSheet.absoluteFillObject,
+    flex: 1,
     backgroundColor: SPLASH_BG,
     justifyContent: "center",
     alignItems: "center",
-    zIndex: 999,
   },
   logoWrap: {
     width: 220,
